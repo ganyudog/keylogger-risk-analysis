@@ -4,19 +4,24 @@
 实现多种防键盘监听的输入保护方案：
 1. 虚拟键盘输入 — 通过鼠标点击绕过键盘hook
 2. 输入混淆 — 在真实按键中混入随机噪声
-3. 加密通道输入 — 对输入数据进行端到端加密
+3. 加密通道输入 — 对输入数据进行端到端加密（AES-256-GCM）
 
 每种方案都提供可测量的防护效果对比
 """
 
 import os
 import random
-import hashlib
 import base64
 import time
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
+
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    HAS_CRYPTO = True
+except ImportError:
+    HAS_CRYPTO = False
 
 
 @dataclass
@@ -124,45 +129,80 @@ class SecureInputEngine:
         return result
 
     # ============================
-    # 方案3: 加密通道输入
+    # 方案3: 加密通道输入 (AES-256-GCM)
     # ============================
     def encrypted_channel_input(self, password: str) -> InputProtectionResult:
         """
         加密通道输入方案
 
-        在输入到达应用层之前对按键事件进行加密，
-        键盘记录器只能获取加密后的数据。
+        使用 AES-256-GCM 认证加密在输入到达应用层之前对按键事件进行加密，
+        键盘记录器只能获取加密后的数据，且无法篡改（AEAD 防篡改）。
+        cryptography 库不可用时回退到 XOR 流加密。
         """
         start = time.time()
 
-        # 用 os.urandom 生成 32 字节随机会话密钥，再用 SHA-256 派生
-        raw_entropy = os.urandom(32)
-        session_key = hashlib.sha256(raw_entropy).digest()
+        if HAS_CRYPTO:
+            result = self._aes_gcm_encrypt(password, start)
+        else:
+            result = self._xor_fallback_encrypt(password, start)
 
-        # 对每个按键做 XOR 流加密（演示用；生产环境应使用 AES-GCM 等认证加密）
-        encrypted_chars = []
-        for ch in password:
-            key_byte = session_key[len(encrypted_chars) % len(session_key)]
-            encrypted_byte = ord(ch) ^ key_byte
-            encrypted_chars.append(encrypted_byte)
+        self.protection_results.append(result)
+        return result
 
-        # Base64 编码便于展示
-        encrypted_str = base64.b64encode(bytes(encrypted_chars)).decode()
+    def _aes_gcm_encrypt(self, password: str, start: float) -> InputProtectionResult:
+        """AES-256-GCM 认证加密"""
+        aesgcm = AESGCM(AESGCM.generate_key(256))
+        nonce = os.urandom(12)
+        plaintext = password.encode('utf-8')
+        ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+        encrypted_bytes = nonce + ciphertext
+        encrypted_str = base64.b64encode(encrypted_bytes).decode()
+
         elapsed = (time.time() - start) * 1000
 
-        result = InputProtectionResult(
+        return InputProtectionResult(
             method="加密通道输入",
             original_input=password,
             protected_output=encrypted_str,
             protection_level="very_high",
             overhead_ms=round(elapsed, 2),
             keylogger_resistant=True,
-            notes=f"输入数据经 XOR 流加密（SHA-256 派生会话密钥）后 Base64 编码。"
-                  f"键盘记录器只能捕获密文: {encrypted_str[:20]}..."
-                  f"生产环境建议使用 AES-GCM 等认证加密方案。"
+            notes=(
+                f"输入数据经 AES-256-GCM 认证加密后 Base64 编码。"
+                f"键盘记录器只能捕获密文: {encrypted_str[:20]}..."
+                f"AEAD 模式同时提供机密性和完整性保护，"
+                f"即使攻击者截获密文也无法解密或篡改。"
+            ),
         )
-        self.protection_results.append(result)
-        return result
+
+    def _xor_fallback_encrypt(self, password: str, start: float) -> InputProtectionResult:
+        """XOR 流加密回退方案（cryptography 库不可用时）"""
+        raw_entropy = os.urandom(32)
+        import hashlib
+        session_key = hashlib.sha256(raw_entropy).digest()
+
+        encrypted_chars = []
+        for ch in password:
+            key_byte = session_key[len(encrypted_chars) % len(session_key)]
+            encrypted_byte = ord(ch) ^ key_byte
+            encrypted_chars.append(encrypted_byte)
+
+        encrypted_str = base64.b64encode(bytes(encrypted_chars)).decode()
+        elapsed = (time.time() - start) * 1000
+
+        return InputProtectionResult(
+            method="加密通道输入",
+            original_input=password,
+            protected_output=encrypted_str,
+            protection_level="high",
+            overhead_ms=round(elapsed, 2),
+            keylogger_resistant=True,
+            notes=(
+                f"输入数据经 XOR 流加密后 Base64 编码（回退方案）。"
+                f"键盘记录器只能捕获密文: {encrypted_str[:20]}..."
+                f"建议安装 cryptography 库以启用 AES-256-GCM 认证加密。"
+            ),
+        )
 
     # ============================
     # 综合对比
@@ -181,11 +221,11 @@ class SecureInputEngine:
         """生成防护方案对比表"""
         return [
             {
-                "方案": r["method"],
-                "防护等级": r["protection_level"],
-                "抗键盘记录": "✓" if r["keylogger_resistant"] else "✗",
-                "性能开销(ms)": r["overhead_ms"],
-                "备注": r["notes"],
+                "方案": r.method,
+                "防护等级": r.protection_level,
+                "抗键盘记录": "✓" if r.keylogger_resistant else "✗",
+                "性能开销(ms)": r.overhead_ms,
+                "备注": r.notes,
             }
             for r in self.protection_results
         ]
@@ -205,7 +245,7 @@ class SecureInputEngine:
         elif method_result.method == "加密通道输入":
             return (
                 f"键盘记录器结果: '{method_result.protected_output[:30]}...' — "
-                "仅为加密密文，无密钥无法解密"
+                "仅为 AES-256-GCM 密文（含认证标签），无密钥无法解密，且可检测篡改"
             )
 
         return "键盘记录器结果: [未测试]"

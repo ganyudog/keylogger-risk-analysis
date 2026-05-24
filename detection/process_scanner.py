@@ -33,8 +33,6 @@ HOOK_BEHAVIOR_SIGNATURES = {
         (r".*hook.*", "进程名含 hook"),
         (r".*spy.*", "进程名含 spy"),
         (r".*capture.*", "进程名含 capture"),
-        (r".*logger.*", "进程名含 logger"),
-        (r".*monitor.*", "进程名含 monitor"),
     ],
     "high_risk_behaviors": [
         "频繁调用GetAsyncKeyState (>100次/秒)",
@@ -56,6 +54,20 @@ class ProcessScanner:
         self.scan_results = []
         self.suspicious_processes = []
         self.scan_time = None
+        self._safe_system_dirs = [
+            r"C:\\Windows\\",
+            r"C:\\Program Files\\",
+            r"C:\\Program Files (x86)\\",
+        ]
+        self._known_safe_processes = {
+            "system", "system idle process", "registry", "smss.exe",
+            "csrss.exe", "wininit.exe", "services.exe", "lsass.exe",
+            "svchost.exe", "winlogon.exe", "explorer.exe", "dwm.exe",
+            "taskmgr.exe", "spoolsv.exe", "runtimebroker.exe",
+            "shellexperiencehost.exe", "searchindexer.exe",
+            "securityhealthservice.exe", "sihost.exe", "taskhostw.exe",
+            "ctfmon.exe", "fontdrvhost.exe", "wlms.exe",
+        }
 
     def scan(self):
         """执行完整进程扫描"""
@@ -91,13 +103,26 @@ class ProcessScanner:
             "risk_score": 0,
         }
 
-        # 检查进程名是否匹配可疑模式
+        # 检查进程名是否匹配可疑模式，结合路径排除误报
         if info["name"]:
+            proc_name_lower = info["name"].lower()
+            exe_lower = (info["exe"] or "").lower()
+            in_system_dir = any(exe_lower.startswith(d.lower()) for d in self._safe_system_dirs)
+
             for pattern, desc in HOOK_BEHAVIOR_SIGNATURES["suspicious_process_names"]:
                 if re.match(pattern, info["name"], re.IGNORECASE):
+                    if in_system_dir:
+                        continue
                     result["suspicious"] = True
                     result["risk_factors"].append(desc)
                     result["risk_score"] += 20
+
+            if proc_name_lower in self._known_safe_processes and not in_system_dir:
+                result["suspicious"] = True
+                result["risk_factors"].append(
+                    f"进程冒充系统进程 {info['name']}（位于非系统目录 {info['exe']}）"
+                )
+                result["risk_score"] += 35
 
         # 检查CPU使用率异常（键盘记录器通常CPU占用低，持续高CPU才可疑）
         try:
@@ -121,7 +146,7 @@ class ProcessScanner:
 
         # 检查网络连接
         try:
-            connections = proc.connections()
+            connections = proc.net_connections()
             if connections:
                 result["network_connections"] = len(connections)
                 for conn in connections:

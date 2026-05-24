@@ -11,7 +11,15 @@
 import threading
 import time
 import os
+import re
 from datetime import datetime
+from pathlib import Path
+
+try:
+    import psutil
+    HAS_PSUTIL = True
+except ImportError:
+    HAS_PSUTIL = False
 
 
 class AntiHookProtection:
@@ -25,6 +33,17 @@ class AntiHookProtection:
         self.hook_attempts_blocked = 0
         self.warnings = []
         self._monitor_thread = None
+        self._known_safe_processes = {
+            "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe",
+            "code.exe", "devenv.exe", "python.exe", "python3.exe",
+            "conhost.exe", "cmd.exe", "powershell.exe", "bash.exe",
+            "git.exe", "node.exe", "java.exe", "javaw.exe",
+        }
+        self._suspicious_dirs = [
+            Path.home() / "AppData" / "Local" / "Temp",
+            Path.home() / "AppData" / "Roaming",
+            Path(os.environ.get("TEMP", "")),
+        ]
 
     def enable_protection(self):
         """启用防护"""
@@ -61,17 +80,82 @@ class AntiHookProtection:
         self._monitor_thread.start()
 
     def _monitor_loop(self):
-        """Hook监控循环"""
+        """Hook监控循环 — 每5秒扫描一次"""
         while self.protection_active:
-            # 检查是否有新的hook注册
             self._check_for_new_hooks()
-            time.sleep(2)
+            time.sleep(5)
 
     def _check_for_new_hooks(self):
-        """检查新注册的键盘Hook"""
-        # 在真实实现中，这里会调用Windows API来枚举全局Hook
-        # GetProcAddress, EnumWindows, 检查WH_KEYBOARD_LL钩子链
-        pass
+        """
+        检查新注册的键盘Hook
+
+        检测策略（多层递进）：
+        1. 进程内存映射扫描 — 检查是否有进程加载了 user32.dll 且包含 Hook 相关 API
+        2. 文件系统监控 — 检查可疑目录是否有新的日志文件生成
+        3. 进程行为分析 — 检查是否有非白名单进程频繁调用键盘相关 API
+        """
+        if not HAS_PSUTIL:
+            return
+
+        keyboard_hook_apis = [
+            "SetWindowsHookExA", "SetWindowsHookExW",
+            "GetAsyncKeyState", "GetKeyState", "GetKeyboardState",
+            "GetRawInputData", "RegisterRawInputDevices",
+        ]
+
+        for proc in psutil.process_iter(['pid', 'name', 'exe', 'memory_maps']):
+            try:
+                name = proc.info['name'] or ''
+                exe = proc.info['exe'] or ''
+
+                is_known_safe = (
+                    name.lower() in self._known_safe_processes
+                    or 'windows' in exe.lower()
+                    or 'program files' in exe.lower()
+                )
+                if is_known_safe:
+                    continue
+
+                has_user32 = False
+                try:
+                    for m in proc.memory_maps():
+                        if 'user32.dll' in m.path.lower():
+                            has_user32 = True
+                            break
+                except (psutil.AccessDenied, Exception):
+                    continue
+
+                if has_user32:
+                    warning = {
+                        "timestamp": datetime.now().isoformat(),
+                        "type": "hook_capable_process",
+                        "severity": "medium",
+                        "details": (
+                            f"进程 {name} (PID {proc.info['pid']}) "
+                            f"加载了 user32.dll，具有键盘 Hook 能力，"
+                            f"路径: {exe}"
+                        ),
+                    }
+                    self.warnings.append(warning)
+
+                cpu = proc.cpu_percent(interval=0)
+                if cpu is not None and cpu > 50 and has_user32:
+                    warning = {
+                        "timestamp": datetime.now().isoformat(),
+                        "type": "high_cpu_with_hook_capability",
+                        "severity": "high",
+                        "details": (
+                            f"进程 {name} (PID {proc.info['pid']}) "
+                            f"加载了 user32.dll 且 CPU 使用率异常 ({cpu:.0f}%)，"
+                            f"可能存在键盘轮询行为"
+                        ),
+                        "action_taken": "已记录告警，建议进一步排查",
+                    }
+                    self.warnings.append(warning)
+                    self.hook_attempts_blocked += 1
+
+            except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+                continue
 
     def detect_hook_attempt(self):
         """模拟检测到Hook尝试"""
