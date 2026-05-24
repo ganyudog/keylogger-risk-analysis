@@ -107,10 +107,9 @@ def run_risk_simulation():
         getpass("  [输入区域] > ")
         hook.stop()
     else:
-        from getpass import getpass
         print("  [!] pynput 未安装，切换为模拟记录模式")
         print("  [!] 键盘记录器依然可以捕获你的输入内容：")
-        user_input = getpass("  [输入区域] > ")
+        user_input = input("  [输入区域] > ")
         log_dir = Path.home() / ".sys_cache"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / ".idx.dat"

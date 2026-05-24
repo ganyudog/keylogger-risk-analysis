@@ -41,6 +41,15 @@ class KeyboardHookSimulator:
         109: '-', 110: '.', 111: '/',
     }
 
+    _IME_NAV_KEYS = {
+        'up', 'down', 'left', 'right', 'home', 'end',
+        'page_up', 'page_down', 'insert', 'delete',
+        'shift', 'shift_r', 'ctrl', 'ctrl_r', 'alt', 'alt_r',
+        'cmd', 'cmd_r', 'win', 'win_r',
+        'menu', 'pause', 'scroll_lock', 'print_screen',
+        'num_lock', 'caps_lock', 'tab',
+    }
+
     def __init__(self, stealth_mode=True):
         self.stealth_mode = stealth_mode
         self.running = False
@@ -65,7 +74,10 @@ class KeyboardHookSimulator:
             if vk is not None and vk in self.NUMPAD_VK_MAP:
                 char = f'[小键盘 {self.NUMPAD_VK_MAP[vk]}]'
             elif hasattr(key, 'name') and key.name:
-                char = f'<{key.name}>'
+                key_name = key.name
+                if key_name in self._IME_NAV_KEYS:
+                    return
+                char = f'<{key_name}>'
             else:
                 char = str(key)
 
