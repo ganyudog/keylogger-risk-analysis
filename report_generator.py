@@ -44,6 +44,18 @@ def md_table(out, headers, rows):
     out.append("")
 
 
+def _find_wkhtmltopdf():
+    """查找 wkhtmltopdf 可执行文件路径"""
+    candidates = [
+        "C:/Program Files/wkhtmltopdf/bin/wkhtmltopdf.exe",
+        "C:/Program Files (x86)/wkhtmltopdf/bin/wkhtmltopdf.exe",
+    ]
+    for p in candidates:
+        if Path(p).exists():
+            return p
+    return None
+
+
 def generate_report(data):
     """
     从 JSON 数据生成 Markdown 报告内容
@@ -454,15 +466,55 @@ def generate_md_report(json_path, output_path=None):
 
 def convert_md_to_pdf(md_path, pdf_path=None):
     """
-    使用 pandoc 将 Markdown 转换为 PDF
+    将 Markdown 转换为 PDF
+
+    优先使用 weasyprint（纯 Python），其次尝试 pandoc，
+    均不可用时生成 HTML 文件并提示用浏览器打印。
 
     Args:
         md_path: Markdown 文件路径
-        pdf_path: 输出 PDF 路径，默认与 md 同目录同名
+        pdf_path: 输出 PDF 路径
+
+    Returns:
+        str or None: PDF 路径，失败返回 None
     """
     if pdf_path is None:
         pdf_path = md_path.replace(".md", ".pdf")
 
+    with open(md_path, "r", encoding="utf-8") as f:
+        md_content = f.read()
+
+    # 方案1: pdfkit + wkhtmltopdf (Windows: winget install wkhtmltopdf)
+    try:
+        import pdfkit
+
+        wk_path = _find_wkhtmltopdf()
+        config = pdfkit.configuration(wkhtmltopdf=wk_path) if wk_path else None
+
+        html = _md_to_html(md_content)
+        pdfkit.from_string(html, pdf_path, options={
+            "page-size": "A4",
+            "margin-top": "25mm",
+            "margin-right": "25mm",
+            "margin-bottom": "25mm",
+            "margin-left": "25mm",
+            "encoding": "UTF-8",
+            "no-outline": None,
+        }, configuration=config)
+        return pdf_path
+    except (ImportError, OSError, Exception):
+        pass
+
+    # 方案2: weasyprint (需 GTK3 运行时)
+    try:
+        from weasyprint import HTML as WHTML
+        html = _md_to_html(md_content)
+        WHTML(string=html).write_pdf(pdf_path)
+        return pdf_path
+    except (ImportError, OSError):
+        pass
+
+    # 方案3: pandoc + xelatex
     try:
         result = subprocess.run(
             [
@@ -470,24 +522,66 @@ def convert_md_to_pdf(md_path, pdf_path=None):
                 "-o", pdf_path,
                 "--pdf-engine=xelatex",
                 "-V", "CJKmainfont=SimHei",
-                "-V", "CJKsansfont=SimHei",
-                "-V", "CJKmonofont=SimHei",
                 "-V", "geometry:margin=2.5cm",
                 "-V", "fontsize=12pt",
-                "--toc",
-                "--toc-depth=2",
+                "--toc", "--toc-depth=2",
             ],
             capture_output=True, text=True,
         )
         if result.returncode == 0:
             return pdf_path
-        else:
-            print(f"pandoc 错误:\n{result.stderr}")
-            return None
     except FileNotFoundError:
-        print("未找到 pandoc，请安装: https://pandoc.org/installing.html")
-        print("也可使用 Typora / VS Code 等工具手动将 md 导出为 PDF。")
-        return None
+        pass
+
+    # 方案4: 生成 HTML，浏览器打印
+    html_path = md_path.replace(".md", "_print.html")
+    html = _md_to_html(md_content)
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"已生成 HTML 文件: {html_path}")
+    print("请在浏览器中打开该文件，按 Ctrl+P 打印为 PDF。")
+
+    return None
+
+
+def _md_to_html(md_content):
+    """将 Markdown 内容转为带样式的 HTML"""
+    import markdown
+
+    body = markdown.markdown(md_content, extensions=["tables", "fenced_code", "codehilite", "toc"])
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  @page {{ size: A4; margin: 2.5cm; }}
+  body {{
+    font-family: "SimHei", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    font-size: 11pt;
+    line-height: 1.8;
+    color: #333;
+  }}
+  h1 {{ font-size: 18pt; color: #003366; border-bottom: 2px solid #003366; padding-bottom: 6px; }}
+  h2 {{ font-size: 14pt; color: #003366; margin-top: 24px; }}
+  h3 {{ font-size: 12pt; color: #333; margin-top: 18px; }}
+  h4 {{ font-size: 11pt; }}
+  code {{ background: #f4f4f4; padding: 1px 4px; border-radius: 3px; font-size: 9pt; }}
+  pre {{ background: #f4f4f4; padding: 12px; border: 1px solid #ddd; overflow-x: auto; font-size: 8.5pt; line-height: 1.4; }}
+  pre code {{ background: none; padding: 0; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
+  th, td {{ border: 1px solid #ddd; padding: 8px 12px; text-align: left; }}
+  th {{ background: #f0f5fa; font-weight: bold; }}
+  blockquote {{ border-left: 3px solid #ccc; margin: 12px 0; padding: 4px 16px; color: #666; }}
+  hr {{ border: none; border-top: 1px solid #eee; margin: 24px 0; }}
+  ul {{ padding-left: 24px; }}
+  li {{ margin: 4px 0; }}
+</style>
+</head>
+<body>
+{body}
+</body>
+</html>"""
 
 
 if __name__ == "__main__":
@@ -504,7 +598,7 @@ if __name__ == "__main__":
     md_path = generate_md_report(json_file)
     print(f"Markdown 报告已生成: {md_path}")
 
-    # 尝试转 PDF
+    # 转 PDF
     pdf_path = convert_md_to_pdf(md_path)
     if pdf_path:
         print(f"PDF 报告已生成: {pdf_path}")
