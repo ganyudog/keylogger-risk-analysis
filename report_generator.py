@@ -27,7 +27,7 @@ class RiskReportPDF(FPDF):
         self._setup_fonts()
 
     def _setup_fonts(self):
-        """注册字体"""
+        """注册字体 — 优先项目 fonts/ 目录，回退到系统 CJK 字体"""
         font_dir = Path(__file__).parent / "fonts"
         font_dir.mkdir(exist_ok=True)
 
@@ -37,11 +37,40 @@ class RiskReportPDF(FPDF):
         ]:
             font_path = font_dir / filename
             if font_path.exists():
-                self.add_font(name, "", str(font_path))
+                self.add_font(name, "", str(font_path), uni=True)
             elif name not in self.fonts:
                 pass
 
-        self.has_cn_font = any("CN" in f for f in self.fonts.keys())
+        if not any("cn" in f.lower() for f in self.fonts.keys()):
+            self._try_system_cjk_fonts()
+
+        self.has_cn_font = any("cn" in f.lower() for f in self.fonts.keys())
+
+    def _try_system_cjk_fonts(self):
+        """从系统字体目录查找 CJK 字体作为回退"""
+        system_font_dir = Path("C:/Windows/Fonts")
+        if not system_font_dir.exists():
+            return
+
+        cjk_candidates = [
+            ("simhei.ttf", "黑体"),
+            ("STXIHEI.TTF", "华文细黑"),
+            ("simkai.ttf", "楷体"),
+            ("simfang.ttf", "仿宋"),
+            ("STSONG.TTF", "华文宋体"),
+            ("SimsunExtG.ttf", "宋体扩展"),
+        ]
+
+        chosen = None
+        for filename, _ in cjk_candidates:
+            path = system_font_dir / filename
+            if path.exists():
+                chosen = path
+                break
+
+        if chosen:
+            self.add_font("CNRegular", "", str(chosen))
+            self.add_font("CNBold", "", str(chosen))
 
     def header(self):
         if self.page_no() <= 1:
@@ -132,6 +161,7 @@ class RiskReportPDF(FPDF):
 
     def body_text(self, text):
         """正文段落"""
+        self.set_x(self.l_margin)
         if self.has_cn_font:
             self.set_font("CNRegular", "", 10)
         else:
@@ -151,13 +181,17 @@ class RiskReportPDF(FPDF):
         self.set_x(x)
         self.cell(4, 6, '·')
         self.multi_cell(self.w - self.r_margin - x - 4, 6, text)
+        self.set_x(self.l_margin)
 
     def code_block(self, code_text):
         """等宽代码块"""
         self.ln(2)
         self.set_fill_color(245, 245, 245)
         self.set_draw_color(200, 200, 200)
-        self.set_font("Courier", "", 8)
+        if self.has_cn_font:
+            self.set_font("CNRegular", "", 8)
+        else:
+            self.set_font("Courier", "", 8)
         self.set_text_color(40, 40, 40)
         lines = code_text.split('\n')
         for line in lines:
