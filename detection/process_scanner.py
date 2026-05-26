@@ -55,9 +55,9 @@ class ProcessScanner:
         self.suspicious_processes = []
         self.scan_time = None
         self._safe_system_dirs = [
-            r"C:\\Windows\\",
-            r"C:\\Program Files\\",
-            r"C:\\Program Files (x86)\\",
+            "C:\\Windows\\",
+            "C:\\Program Files\\",
+            "C:\\Program Files (x86)\\",
         ]
         self._known_safe_processes = {
             "system", "system idle process", "registry", "smss.exe",
@@ -68,6 +68,21 @@ class ProcessScanner:
             "securityhealthservice.exe", "sihost.exe", "taskhostw.exe",
             "ctfmon.exe", "fontdrvhost.exe", "wlms.exe",
         }
+        self._safe_app_patterns = [
+            "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
+            "code.exe", "devenv.exe", "notepad++.exe",
+            "python.exe", "python3.exe", "pythonw.exe",
+            "java.exe", "javaw.exe", "node.exe",
+            "conhost.exe", "cmd.exe", "powershell.exe",
+            "git.exe", "bash.exe", "wsl.exe",
+            "explorer.exe", "notepad.exe", "mspaint.exe",
+            "taskmgr.exe", "regedit.exe", "mmc.exe",
+            "onedrive.exe", "teams.exe", "slack.exe",
+            "discord.exe", "spotify.exe", "steam.exe",
+            "phoneexperiencehost.exe", "yourphone.exe",
+            "dllhost.exe", "wmiPrvSE.exe", "audiodg.exe",
+            "msmpeng.exe", "securityhealthsystray.exe",
+        ]
 
     def scan(self):
         """执行完整进程扫描"""
@@ -108,14 +123,14 @@ class ProcessScanner:
             proc_name_lower = info["name"].lower()
             exe_lower = (info["exe"] or "").lower()
             in_system_dir = any(exe_lower.startswith(d.lower()) for d in self._safe_system_dirs)
+            is_safe_app = proc_name_lower in self._safe_app_patterns
 
-            for pattern, desc in HOOK_BEHAVIOR_SIGNATURES["suspicious_process_names"]:
-                if re.match(pattern, info["name"], re.IGNORECASE):
-                    if in_system_dir:
-                        continue
-                    result["suspicious"] = True
-                    result["risk_factors"].append(desc)
-                    result["risk_score"] += 20
+            if not is_safe_app and not in_system_dir:
+                for pattern, desc in HOOK_BEHAVIOR_SIGNATURES["suspicious_process_names"]:
+                    if re.match(pattern, info["name"], re.IGNORECASE):
+                        result["suspicious"] = True
+                        result["risk_factors"].append(desc)
+                        result["risk_score"] += 20
 
             if proc_name_lower in self._known_safe_processes and not in_system_dir:
                 result["suspicious"] = True
