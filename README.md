@@ -12,7 +12,7 @@
 2. **检测识别** — 从文件、进程、注册表、API 四个维度扫描系统，给出风险评分
 3. **防护验证** — 实现三种防键盘监听的输入方案，对比各自的效果
 
-代码量约 1300 行，10 个 Python 文件，外加一个 29 页的 PDF 报告。
+代码量约 3,300 行，19 个 Python 文件（含 7 个单元测试），运行后自动生成 JSON 和 PDF 报告。
 
 ---
 
@@ -20,8 +20,10 @@
 
 ```
 keylogger_risk_analysis/
-├── main.py                     # 入口，调度三个阶段
+├── main.py                     # 入口，调度三个阶段 + 生成 PDF 报告
+├── report_generator.py         # JSON → Markdown → PDF 报告生成
 ├── requirements.txt
+├── .gitignore
 │
 ├── risk_simulation/            # 风险模拟
 │   ├── key_hook.py             #   键盘 Hook 模拟器
@@ -34,11 +36,20 @@ keylogger_risk_analysis/
 │
 ├── protection/                 # 防护验证
 │   ├── anti_hook.py            #   反 Hook 引擎 + 监控线程
-│   └── secure_input.py         #   虚拟键盘 / 输入混淆 / 加密通道
+│   └── secure_input.py         #   虚拟键盘 / 输入混淆 / AES-GCM 加密通道
 │
-└── output/                     # 运行产物
+├── tests/                      # 单元测试（7 个文件）
+│   ├── test_key_hook.py
+│   ├── test_logger.py
+│   ├── test_hook_detector.py
+│   ├── test_process_scanner.py
+│   ├── test_risk_scorer.py
+│   ├── test_anti_hook.py
+│   └── test_secure_input.py
+│
+└── output/                     # 运行产物（.gitignore 排除）
     ├── risk_analysis_report_*.json
-    └── 键盘监听风险机理分析与防护验证程序_报告.pdf
+    └── risk_analysis_report_*_报告.pdf
 ```
 
 ---
@@ -63,10 +74,11 @@ pynput 没装的话 Hook 模拟会降级为特征展示模式，psutil 没装的
 
 ```
 main()
+ ├─ print_banner()               显示系统标题
  ├─ [阶段1] run_risk_simulation()   → hook 对象 + 运行统计
  ├─ [阶段2] run_detection()         → Hook报告 + 进程报告 + 风险评分
  ├─ [阶段3] run_protection()        → 防护引擎 + 安全输入结果
- └─ generate_final_report()         → JSON 汇总报告
+ └─ generate_final_report()         → JSON 报告 → 自动生成 PDF
 ```
 
 每阶段有独立的 `print_section()` 标题输出，阶段间通过 Python 原生数据结构（dict/list/dataclass）传递结果，不依赖文件或数据库。阶段1产生的日志文件会在阶段2被 HookDetector 的文件系统扫描重新读取，形成"模拟→检测"的闭环。
@@ -481,23 +493,24 @@ obfuscated_input(password)
    )
 ```
 
-**方案3 — 加密通道输入**：
+**方案3 — 加密通道输入（AES-256-GCM）**：
 
 ```
 encrypted_channel_input(password)
-1. raw_entropy = os.urandom(32)                    # 32 字节随机种子
-2. session_key = hashlib.sha256(raw_entropy).digest()  # SHA-256 派生 32 字节密钥
-3. 对 password 每个字符：
-   encrypted_byte = ord(ch) ^ session_key[i % 32]   # XOR 流加密
-4. encrypted_str = base64.b64encode(encrypted_bytes)  # Base64 可展示编码
-5. 返回 InputProtectionResult(
+1. 若 cryptography 库可用 → _aes_gcm_encrypt()
+2.   AESGCM.generate_key(256) 生成 256 位密钥
+3.   os.urandom(12) 生成 12 字节 nonce
+4.   aesgcm.encrypt(nonce, plaintext, None) → ciphertext（含认证标签）
+5.   encrypted_bytes = nonce + ciphertext → base64 编码
+6. 若 cryptography 不可用 → _xor_fallback_encrypt()（XOR 流加密回退）
+7. 返回 InputProtectionResult(
      method="加密通道输入",
      protection_level="very_high",
      keylogger_resistant=True
    )
 ```
 
-> 注：演示用途使用 XOR 流加密，生产环境建议 AES-GCM 等认证加密方案。
+> cryptography 库可用时使用 AES-256-GCM 认证加密（AEAD），同时提供机密性和完整性保护；不可用时自动回退到 XOR 流加密。
 
 **`compare_all_methods()` 调用流程**：
 
@@ -516,7 +529,7 @@ compare_all_methods(password)
 |------|-------------------|
 | 虚拟键盘输入 | `[空]` — 无物理按键事件 |
 | 输入混淆 | 如 `'a\bx\bP@sw0r\bd...'` — 混淆序列 |
-| 加密通道输入 | 如 `'ygDUR6/FkGaSS3be4mqo...'` — 纯密文 |
+| 加密通道输入 | `Base64(AES-256-GCM 密文)` — 密钥不在键盘通道中传输 |
 
 ---
 
@@ -540,14 +553,14 @@ compare_all_methods(password)
 
 | 项目 | 数值 |
 |------|------|
-| Python 文件 | 8 个 |
-| 核心类 | 8 个 |
-| 总代码量 | ~1,300 行 |
+| Python 文件 | 19 个（含 7 个测试） |
+| 核心类 | 9 个 |
+| 总代码量 | ~3,300 行 |
 | Hook API 签名 | 7 个（hook_detector 额外 9 个） |
 | 风险评分指标 | 18 个（4 维度） |
 | 敏感信息正则 | 6 种 |
-| 防护方案 | 3 种 |
-| PDF 报告 | 29 页 |
+| 防护方案 | 3 种（虚拟键盘 / 输入混淆 / AES-GCM 加密） |
+| 报告格式 | JSON + PDF（自动生成） |
 
 ---
 
@@ -555,10 +568,11 @@ compare_all_methods(password)
 
 ```
 ╔══════════════════════════════════════════════════════════════╗
-║     键盘监听风险机理分析与防护验证系统                          ║
+║     键盘监听风险机理分析与防护验证系统                       ║
+║     Keylogger Risk Mechanism Analysis & Protection System    ║
 ╚══════════════════════════════════════════════════════════════╝
 
-[系统初始化] 检查依赖... pynput [X] psutil [OK]
+[系统初始化] 检查依赖... pynput [OK] psutil [OK]
 
 ============================================================
   第一阶段：风险机理模拟
@@ -566,45 +580,51 @@ compare_all_methods(password)
 [1.1] 已知键盘Hook相关API签名: 7 个
 [1.2] API调用链: 6 次调用
 [1.3] Hook行为特征: WH_KEYBOARD_LL
+[1.4] 键盘监听实际演示: 捕获按键 20 次
+[1.5] 运行统计: 日志保存至 ~/.sys_cache/.idx.dat
 
 ============================================================
   第二阶段：风险检测与评分
 ============================================================
-[2.1] Hook检测器: 发现 1 个问题，风险评分 15/100
-[2.2] 进程扫描器: 扫描 446 个进程，2 个可疑
-[2.3] 综合风险评分: 52.1/100 [中风险]
-  文件系统指标 (35%): 67.0/100
+[2.1] Hook检测器: 发现 3 个问题，风险评分 31/100
+[2.2] 进程扫描器: 扫描 448 个进程，3 个可疑
+[2.3] 综合风险评分: 60.3/100 [高风险]
+  文件系统指标 (35%): 60.5/100
   进程行为指标 (30%): 65.0/100
-  持久化机制指标 (20%):  9.0/100
-  API调用特征指标 (15%): 49.0/100
+  持久化机制指标 (20%): 44.0/100
+  API调用特征指标 (15%): 72.5/100
 
 ============================================================
   第三阶段：防护方案验证
 ============================================================
-[3.1] 反Hook防护引擎: 已激活
+[3.1] 反Hook防护引擎: 已激活，Hook阻止 1 次
 [3.2] 安全输入方案对比:
-  虚拟键盘输入   → 键盘记录器结果: [空]
-  输入混淆       → 键盘记录器结果: 'a\bx\bP@sw0r\bd...'
-  加密通道输入   → 键盘记录器结果: 'a5LHud/TFPWRn...' (密文)
-[3.3] 防护建议: 7 条
+  虚拟键盘输入   → 键盘记录器结果: [空] — 无物理按键事件
+  输入混淆       → 键盘记录器结果: 混淆序列，无法确定真实输入
+  加密通道输入   → 键盘记录器结果: AES-256-GCM 密文（含认证标签）
 
-────────────────────────────────────────────────────────────
-  综合风险等级: 中风险
-  综合风险得分: 52.1/100
-────────────────────────────────────────────────────────────
+============================================================
+  最终汇总报告
+============================================================
+  完整报告已保存至: output/risk_analysis_report_*.json
+  PDF 报告已生成: output/risk_analysis_report_*_报告.pdf
+
+  综合风险等级: 高风险    综合风险得分: 60.3/100
 ```
 
 ---
 
 ## 文件清单
 
-| 文件 | 说明 |
-|------|------|
-| `main.py` | 主程序入口，三阶段流程调度 |
-| `risk_simulation/key_hook.py` | Hook 模拟器 + API 签名库 |
-| `risk_simulation/logger.py` | 窗口关联 + 敏感信息检测 |
-| `detection/hook_detector.py` | 文件扫描 + API 检查 |
-| `detection/process_scanner.py` | 进程行为四维分析 |
-| `detection/risk_scorer.py` | 四维度加权评分引擎 |
-| `protection/anti_hook.py` | 反 Hook 引擎 + 防护建议 |
-| `protection/secure_input.py` | 三种安全输入方案 |
+| 文件 | 行数 | 说明 |
+|------|------|------|
+| `main.py` | 442 | 主程序入口，三阶段流程 + PDF 报告生成 |
+| `report_generator.py` | 460 | JSON → Markdown → PDF 报告生成器 |
+| `risk_simulation/key_hook.py` | 255 | Hook 模拟器 + API 签名库 |
+| `risk_simulation/logger.py` | 135 | 窗口关联 + 敏感信息检测 |
+| `detection/hook_detector.py` | 208 | 文件扫描 + API 检查 |
+| `detection/process_scanner.py` | 265 | 进程行为四维分析 |
+| `detection/risk_scorer.py` | 279 | 四维度加权评分引擎 |
+| `protection/anti_hook.py` | 239 | 反 Hook 引擎 + 防护建议 |
+| `protection/secure_input.py` | 251 | 三种安全输入方案（AES-GCM / 混淆 / 虚拟键盘） |
+| `tests/` | 782 | 7 个单元测试文件 |
