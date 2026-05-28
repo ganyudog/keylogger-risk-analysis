@@ -1,8 +1,7 @@
 __pycache__/
 *.pyc
 *.pyo
-output/*.json
-output/*_print.html
-output/assets/
+output/*
+assets/
 fonts/
 .claude/

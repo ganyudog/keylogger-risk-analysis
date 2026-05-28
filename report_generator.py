@@ -261,6 +261,65 @@ def generate_md_report(json_path, output_path=None):
     return output_path
 
 
+def generate_pdf_report(data, json_path, pdf_path=None):
+    """从 JSON 数据直接生成 PDF，不产生中间 MD 文件"""
+    md_content = generate_report(data)
+
+    if pdf_path is None:
+        pdf_path = str(json_path).replace(".json", "_报告.pdf")
+
+    html = _md_to_html(md_content)
+
+    # 方案1: pdfkit + wkhtmltopdf
+    try:
+        import pdfkit
+        wk_path = _find_wkhtmltopdf()
+        config = pdfkit.configuration(wkhtmltopdf=wk_path) if wk_path else None
+        pdfkit.from_string(html, pdf_path, options={
+            "page-size": "A4",
+            "margin-top": "25mm", "margin-right": "25mm",
+            "margin-bottom": "25mm", "margin-left": "25mm",
+            "encoding": "UTF-8", "no-outline": None,
+        }, configuration=config)
+        return pdf_path
+    except (ImportError, OSError, Exception):
+        pass
+
+    # 方案2: weasyprint
+    try:
+        from weasyprint import HTML as WHTML
+        WHTML(string=html).write_pdf(pdf_path)
+        return pdf_path
+    except (ImportError, OSError):
+        pass
+
+    # 方案3: pandoc + xelatex
+    try:
+        import tempfile, subprocess, os as _os
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8") as tmp:
+            tmp.write(md_content)
+            tmp_path = tmp.name
+        result = subprocess.run(
+            ["pandoc", tmp_path, "-o", pdf_path,
+             "--pdf-engine=xelatex", "-V", "CJKmainfont=SimHei",
+             "-V", "geometry:margin=2.5cm", "-V", "fontsize=12pt",
+             "--toc", "--toc-depth=2"],
+            capture_output=True, text=True,
+        )
+        _os.unlink(tmp_path)
+        if result.returncode == 0:
+            return pdf_path
+    except FileNotFoundError:
+        pass
+
+    # 方案4: 生成 HTML 文件作为后备
+    html_path = str(json_path).replace(".json", "_报告.html")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"已生成 HTML 文件: {html_path}，请在浏览器中打开并按 Ctrl+P 打印为 PDF。")
+    return None
+
+
 def convert_md_to_pdf(md_path, pdf_path=None):
     """
     将 Markdown 转换为 PDF

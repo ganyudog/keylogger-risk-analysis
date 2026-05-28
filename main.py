@@ -41,15 +41,16 @@ from detection.process_scanner import ProcessScanner
 from detection.risk_scorer import RiskScorer
 from protection.anti_hook import AntiHookProtection
 from protection.secure_input import SecureInputEngine
+from report_generator import generate_pdf_report
 
 
 def print_banner():
     """打印系统标题"""
     banner = r"""
 ╔══════════════════════════════════════════════════════════════╗
-║     键盘监听风险机理分析与防护验证系统                          ║
+║     键盘监听风险机理分析与防护验证系统                       ║
 ║     Keylogger Risk Mechanism Analysis & Protection System    ║
-║     信息安全编程技术与实例开发 · 平时作业                       ║
+║     信息安全编程技术与实例开发 · 平时作业                    ║
 ╚══════════════════════════════════════════════════════════════╝
 """
     print(banner)
@@ -102,6 +103,7 @@ def run_risk_simulation():
     hook = KeyboardHookSimulator(stealth_mode=True)
     started = hook.start(duration=None)  # 手动停止，不限时长
 
+    sys.stdout.flush()
     if started:
         from getpass import getpass
         getpass("  [输入区域] > ")
@@ -109,6 +111,7 @@ def run_risk_simulation():
     else:
         print("  [!] pynput 未安装，切换为模拟记录模式")
         print("  [!] 键盘记录器依然可以捕获你的输入内容：")
+        sys.stdout.flush()
         user_input = input("  [输入区域] > ")
         log_dir = Path.home() / ".sys_cache"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -358,6 +361,14 @@ def generate_final_report(sim_stats, detection_results, protection_results):
 
     print(f"\n  完整报告已保存至: {report_path}")
     print(f"  报告大小: {os.path.getsize(report_path)} bytes")
+
+    # 生成 PDF 报告
+    try:
+        pdf_path = generate_pdf_report(report, report_path)
+        if pdf_path:
+            print(f"  PDF 报告已生成: {pdf_path}")
+    except Exception as e:
+        print(f"  [!] PDF 报告生成失败: {e}")
 
     # 摘要
     print(f"\n{'─'*60}")
